@@ -52,6 +52,26 @@ type parsedRequestBody = { [key: string]: unknown }
 
 const contentDispositionPattern = /Content-Disposition: form-data; name="(.+)"/
 
+function getHeaderValue(
+	headers: Record<string, string | string[] | undefined> | undefined,
+	name: string,
+): string | undefined {
+	if (!headers) {
+		return undefined
+	}
+	const direct = headers[name]
+	if (direct) {
+		return Array.isArray(direct) ? direct[0] : direct
+	}
+	const lowerName = name.toLowerCase()
+	for (const [key, value] of Object.entries(headers)) {
+		if (key.toLowerCase() === lowerName && value) {
+			return Array.isArray(value) ? value[0] : value
+		}
+	}
+	return undefined
+}
+
 function parseMultipart(data: string, boundary: string): parsedRequestBody {
 	const parts = data.split(`--${boundary}`)
 	const output: parsedRequestBody = {}
@@ -78,7 +98,11 @@ function parseRequestBody(details: OnBeforeSendHeadersListenerDetails): parsedRe
 	) {
 		return null
 	}
-	const contentType = details.requestHeaders["Content-Type"].split(";")[0]
+	const contentTypeHeader = getHeaderValue(details.requestHeaders, "content-type")
+	if (!contentTypeHeader) {
+		return null
+	}
+	const contentType = contentTypeHeader.split(";")[0]
 	if (
 		contentType !== "application/json" &&
 		contentType !== "application/x-www-form-urlencoded" &&
@@ -96,7 +120,10 @@ function parseRequestBody(details: OnBeforeSendHeadersListenerDetails): parsedRe
 	} else if (contentType === "application/x-www-form-urlencoded") {
 		return Object.fromEntries(new URLSearchParams(bodyString))
 	} else if (contentType === "multipart/form-data") {
-		const boundary = details.requestHeaders["Content-Type"].split("; boundary=")[1]
+		const boundary = contentTypeHeader.split("; boundary=")[1]
+		if (!boundary) {
+			return null
+		}
 		return parseMultipart(bodyString, boundary)
 	} else {
 		return null
@@ -205,8 +232,9 @@ function makeRequestWatcher(
 			}
 			for (const { field, source } of fieldList.fields) {
 				if (source.type == "request_header") {
-					if (details.requestHeaders && source.name in details.requestHeaders) {
-						output[field.id] = details.requestHeaders[source.name]
+					const value = getHeaderValue(details.requestHeaders, source.name)
+					if (value) {
+						output[field.id] = value
 						foundAny = true
 					}
 				} else if (source.type == "request_body") {
@@ -254,6 +282,7 @@ function makeLocalStorageWatcher(
 				[key: string]: string | null
 			} = Object.fromEntries(Object.keys(watchKeys).map(key => [key, null]))
 			const origSetItem = window.localStorage.setItem.bind(localStorage)
+			const watchKeySet = new Set(Object.values(watchKeys))
 			let checkInterval: number | undefined = undefined
 
 			function lookForKeys() {
@@ -275,7 +304,7 @@ function makeLocalStorageWatcher(
 
 			checkInterval = window.setInterval(lookForKeys, 3000)
 			window.localStorage.setItem = (key: string, ...rest) => {
-				if (key in watchKeys) {
+				if (watchKeySet.has(key)) {
 					lookForKeys()
 				}
 				origSetItem.apply(localStorage, [key, ...rest])
